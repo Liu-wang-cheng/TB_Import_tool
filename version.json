@@ -1,9 +1,8 @@
 {
   "version": "2.8.32",
-  "sha256": "be77b4c5311511198720409d9541b7bad066ae1c0c59a423ae9a2b1f1b785d13",
+  "sha256": "7fe2e3df6c4b63a22780cdc9a710d200411cae6cf52c0a716c0e5e0f0a214ef0",
   "download_url": "https://github.com/Liu-wang-cheng/TB_Import_tool/releases/download/v2.8.32/SmartDefectPlatform.zip",
   "release_date": "2026-12-10",
   "release_notes": "v2.8.32 修复/新增：\n- 修复 ZY2L 执行类缺陷被指派人筛选误过滤导致漏导：执行接口返回英文账号、产品接口返回中文实名，现增加拼音兜底匹配；Bug#67836 已恢复导入。\n- 新增正式发版钉钉通知：发布成功后推送版本号、北京时间、变更摘要和下载链接，发送失败自动重试。\n测试 708 个通过（排除需真实服务器的网络集成测试）",
-  "notify_notes": "v2.8.32 修复/改进：\n- 修复 ZY2L 执行类缺陷因指派人匹配问题被漏导。\n- 新增正式发版钉钉通知（版本号、变更摘要、下载链接）。",
   "min_version": "1.0"
 }
