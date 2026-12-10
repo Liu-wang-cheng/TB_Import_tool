@@ -152,22 +152,39 @@ def upload_asset(repo: str, token: str, release_id: int,
     return r.json()["browser_download_url"]
 
 
+def build_version_data(old: dict, version: str, sha256: str,
+                       download_url: str, notes: str,
+                       release_date: str = "") -> dict:
+    """合并版本元数据，保留 notify_notes 等扩展字段。"""
+    data = dict(old or {})
+    data.update({
+        "version": version,
+        "sha256": sha256,
+        "download_url": download_url,
+        "release_date": release_date or time.strftime("%Y-%m-%d"),
+        "release_notes": notes,
+    })
+    data.setdefault("min_version", "1.0")
+    return data
+
+
 def update_version_json(repo: str, token: str, version: str,
                         sha256: str, download_url: str, notes: str):
     """克隆仓库 → 更新 version.json + README.md → 推送"""
     version_file_path = "version.json"
     readme_src = os.path.join(os.path.dirname(__file__), "README.md")
-    version_data = {
-        "version": version,
-        "sha256": sha256,
-        "download_url": download_url,
-        "release_date": time.strftime("%Y-%m-%d"),
-        "release_notes": notes,
-        "min_version": "1.0",
-    }
-    # 先写本地 version.json：即使稍后远端 push 失败，也能手动补推
+    # 先读本地 version.json：保留 notify_notes 等扩展字段
     local_vf = os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "version.json")
+    old_data = {}
+    try:
+        with open(local_vf, encoding="utf-8") as f:
+            old_data = json.load(f) or {}
+    except Exception:
+        old_data = {}
+    version_data = build_version_data(
+        old_data, version, sha256, download_url, notes)
+    # 先写本地 version.json：即使稍后远端 push 失败，也能手动补推
     try:
         with open(local_vf, "w", encoding="utf-8") as f:
             json.dump(version_data, f, indent=2, ensure_ascii=False)

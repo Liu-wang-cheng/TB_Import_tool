@@ -208,6 +208,22 @@ def test_debug_does_not_fall_back_to_release(tmp_path, monkeypatch, capsys):
     assert "跳过" in capsys.readouterr().out
 
 
+def test_release_metadata_preserves_notify_notes():
+    """release.py 重写 version.json 时不能丢掉 notify_notes"""
+    from release import build_version_data
+    old = {
+        "version": "2.8.32", "notify_notes": "- 简短摘要",
+        "min_version": "1.0", "custom_field": "keep",
+    }
+    data = build_version_data(old, "2.8.33", "sha", "url", "详细说明",
+                              "2026-12-11")
+    assert data["notify_notes"] == "- 简短摘要"
+    assert data["min_version"] == "1.0"
+    assert data["custom_field"] == "keep"
+    assert data["version"] == "2.8.33"
+    assert data["release_notes"] == "详细说明"
+
+
 def test_cli_retries_then_succeeds(tmp_path, monkeypatch):
     calls = []
 
