@@ -166,16 +166,18 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     info = load_version_info(args.version_json)
-    # 钉钉只发简洁摘要：优先 notify_notes；没有则用 release_notes
-    notes = (info.get("notify_notes") or info.get("release_notes")
-             or changelog_section(args.changelog, args.version))
-    notes = brief_notes(notes, args.max_lines, args.max_chars)
-    download_url = info.get("download_url") or ""
     if info.get("version") and str(info.get("version")) != str(args.version):
-        print("[通知] version.json 版本 %s 与发布版本 %s 不一致，用 README 内容"
+        print("[通知] version.json 版本 %s 与发布版本 %s 不一致，已跳过"
               % (info.get("version"), args.version))
-        notes = brief_notes(changelog_section(args.changelog, args.version),
-                            args.max_lines, args.max_chars)
+        return 1
+    # 钉钉只发 notify_notes（简洁摘要）；绝不把详细的 release_notes 直接发群
+    notify_notes = str(info.get("notify_notes") or "").strip()
+    if not notify_notes:
+        print("[通知] version.json 缺少 notify_notes（简洁钉钉摘要），"
+              "为避免发送详细内部信息，已跳过发送")
+        return 1
+    notes = brief_notes(notify_notes, args.max_lines, args.max_chars)
+    download_url = info.get("download_url") or ""
 
     title_prefix = "【调试】" if args.debug else ""
     text = build_markdown(args.version, notes, download_url,

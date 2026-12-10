@@ -88,8 +88,7 @@ def _version_json(tmp_path, version="2.0.57", notes="- A",
                   url="https://x/y.zip", notify_notes=None):
     data = {"version": version, "release_notes": notes,
             "download_url": url}
-    if notify_notes is not None:
-        data["notify_notes"] = notify_notes
+    data["notify_notes"] = notes if notify_notes is None else notify_notes
     p = tmp_path / "version.json"
     p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     return str(p)
@@ -125,6 +124,18 @@ def test_notify_notes_preferred_over_release_notes(tmp_path, capsys,
                     "--dry-run"]) == 0
     out = capsys.readouterr().out
     assert "简短变更" in out and "很长的内部说明" not in out
+
+
+def test_missing_notify_notes_blocks_send(tmp_path, capsys, monkeypatch):
+    """没有简洁摘要时绝不能把详细 release_notes 发到群里"""
+    called = []
+    monkeypatch.setattr(nr, "post_json",
+                        lambda *a, **k: called.append(1) or {"errcode": 0})
+    vj = _version_json(tmp_path, notes="- 很长的内部说明", notify_notes="")
+    assert nr.main(["--version", "2.0.57", "--version-json", vj,
+                    "--webhook", "https://x/robot?access_token=a"]) == 1
+    assert called == []
+    assert "缺少 notify_notes" in capsys.readouterr().out
 
 
 def test_cli_sends_signed_payload(tmp_path, monkeypatch):
