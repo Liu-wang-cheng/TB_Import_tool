@@ -3,6 +3,7 @@
 import hashlib
 import logging
 import os
+import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -173,27 +174,142 @@ def _is_direct_github(base_url: str) -> bool:
         return False
 
 
+def _extract_repo(base_url: str) -> str:
+    """从镜像 base_url 提取 owner/repo（供 jsdelivr 兜底使用）。"""
+    patterns = (
+        r"cdn\.jsdelivr\.net/gh/([^/@]+/[^/@]+)@",
+        r"raw\.githubusercontent\.com/([^/]+/[^/]+)/",
+    )
+    for pat in patterns:
+        m = re.search(pat, base_url or "")
+        if m:
+            return m.group(1)
+    return ""
+
+
+def _num_version_key(version: str):
+    return tuple(int(x) for x in str(version).lstrip("v").split(".")
+                 if x.isdigit())
+
+
+def _fetch_mirror_version(mirror: MirrorResult, version_file: str,
+                          timeout: float = 12.0):
+    """抓取单个镜像的 version.json；不依赖测速结果（HEAD 失败不代表 GET 失败）。"""
+    url = f"{mirror.base_url}/{version_file}"
+    try:
+        resp = requests.get(
+            url, timeout=timeout, allow_redirects=True,
+            headers={"Cache-Control": "no-cache", "Pragma": "no-cache"})
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        if not str(data.get("version") or "").strip():
+            return None
+        return (parse_version_info(data), mirror)
+    except Exception as e:
+        logger.warning("从 %s 获取版本信息失败: %s", mirror.name, e)
+        return None
+
+
+def _jsdelivr_latest_version(repo: str, timeout: float = 12.0) -> str:
+    """从 jsdelivr 数据 API 取最新版本号（分支文件缓存过期时仍可用）。"""
+    try:
+        resp = requests.get(
+            f"https://data.jsdelivr.com/v1/package/gh/{repo}",
+            timeout=timeout, allow_redirects=True)
+        if resp.status_code != 200:
+            return ""
+        data = resp.json() or {}
+        versions = [
+            str(v) for v in (data.get("versions") or [])
+            if re.fullmatch(r"v?\d+(?:\.\d+)+", str(v))
+        ]
+        if not versions:
+            return ""
+        return max(versions, key=_num_version_key)
+    except Exception as e:
+        logger.warning("jsdelivr 版本列表获取失败: %s", e)
+        return ""
+
+
+def _fetch_jsdelivr_tagged(repo: str, version: str, version_file: str,
+                           timeout: float = 15.0):
+    """按版本标签取 version.json（标签内容不可变，绕过 @main 分支缓存）。"""
+    tag = str(version).lstrip("v")
+    url = f"https://cdn.jsdelivr.net/gh/{repo}@{tag}/{version_file}"
+    try:
+        resp = requests.get(
+            url, timeout=timeout, allow_redirects=True,
+            headers={"Cache-Control": "no-cache", "Pragma": "no-cache"})
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        if not str(data.get("version") or "").strip():
+            return None
+        mirror = MirrorResult(
+            "jsdelivr-tag",
+            f"https://cdn.jsdelivr.net/gh/{repo}@{tag}", "", 0, True)
+        logger.info("从 jsdelivr 标签 v%s 获取到版本 %s",
+                    tag, data.get("version"))
+        return (parse_version_info(data), mirror)
+    except Exception as e:
+        logger.warning("jsdelivr 标签 v%s 获取失败: %s", tag, e)
+        return None
+
+
 def fetch_version_info(sorted_mirrors: List[MirrorResult],
                        version_file: str) -> Optional[Tuple[VersionInfo, MirrorResult]]:
-    """获取 version.json。优先从 GitHub 直连获取（权威无缓存），失败再走镜像。"""
-    # version.json 是小文件，优先直连 GitHub 确保最新，不走 CDN 缓存
-    github_mirrors = [m for m in sorted_mirrors if _is_direct_github(m.base_url)]
-    other_mirrors = [m for m in sorted_mirrors if not _is_direct_github(m.base_url)]
-    ordered = github_mirrors + other_mirrors
+    """获取 version.json：多镜像取最高版本，jsdelivr 版本列表兜底。
 
-    for mirror in ordered:
-        if not mirror.success:
-            continue
-        url = f"{mirror.base_url}/{version_file}"
-        try:
-            resp = requests.get(url, timeout=10, allow_redirects=True)
-            if resp.status_code == 200:
-                data = resp.json()
-                logger.info("从 %s 获取到版本 %s", mirror.name, data.get("version"))
-                return (parse_version_info(data), mirror)
-        except Exception as e:
-            logger.warning("从 %s 获取版本信息失败: %s", mirror.name, e)
-    return None
+    1. 并发抓取所有镜像（不依赖测速结果），取版本号最高者；
+    2. 若所有镜像失败，或最高版本并不比当前版本新，则用 jsdelivr 数据
+       API 的版本列表 + 不可变的 @版本号 version.json 兜底，避免
+       @main 分支缓存/CDN 缓存导致长期看不到新版本。
+    """
+    # 直连 GitHub 优先（权威），其余按测速结果排序
+    ordered = sorted(
+        sorted_mirrors,
+        key=lambda m: (not _is_direct_github(m.base_url),
+                       not m.success,
+                       m.latency_ms if m.latency_ms > 0 else 99999),
+    )
+    best = None
+    if ordered:
+        with ThreadPoolExecutor(max_workers=min(len(ordered), 4)) as pool:
+            futures = [pool.submit(_fetch_mirror_version, m, version_file)
+                       for m in ordered]
+            for fut in as_completed(futures):
+                try:
+                    item = fut.result()
+                except Exception:
+                    item = None
+                if not item:
+                    continue
+                logger.info("从 %s 获取到版本 %s",
+                            item[1].name, item[0].version)
+                if best is None or compare_versions(
+                        best[0].version, item[0].version) > 0:
+                    best = item
+
+    current = read_current_version()
+    need_fallback = (best is None
+                     or compare_versions(current, best[0].version) <= 0)
+    if need_fallback:
+        repo = next((r for r in (_extract_repo(m.base_url)
+                                 for m in ordered) if r), "")
+        latest = _jsdelivr_latest_version(repo) if repo else ""
+        if latest and (best is None or compare_versions(
+                best[0].version, latest) > 0):
+            tagged = _fetch_jsdelivr_tagged(repo, latest, version_file)
+            if tagged:
+                best = tagged
+
+    if best:
+        logger.info("更新检查最终版本: %s（来自 %s）",
+                    best[0].version, best[1].name)
+    else:
+        logger.warning("所有镜像及 jsdelivr 版本列表均无法获取版本信息")
+    return best
 
 
 def download_exe(download_url: str, dest_path: str,
