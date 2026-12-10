@@ -1014,8 +1014,50 @@ class ZentaoClient:
                     or bug.assignedToAccount in resolved_assignees):
                 pass
             else:
-                return False
+                # 执行接口 /executions/{id}/bugs 的列表只返回英文账号
+                # （如 lishenping），产品接口返回中文实名。配置筛选是中文名时，
+                # 用拼音把账号与配置名对上，否则执行缺陷会被全部误过滤。
+                account = re.sub(
+                    r'[^a-z0-9]', '',
+                    str(bug.assignedToAccount or bug.assignedTo or "").lower())
+                matched = ""
+                if account:
+                    for name in resolved_assignees:
+                        if account in self._pinyin_variants(str(name)):
+                            matched = str(name)
+                            break
+                if matched:
+                    logger.debug("指派人拼音匹配: %s → %s", account, matched)
+                else:
+                    return False
         return True
+
+    def _pinyin_variants(self, name: str) -> set:
+        """中文名 → 拼音轮转集合（用于执行接口英文账号的指派人匹配）。
+
+        例如 李深平 → lishenping / shenpingli / pinglishen。
+        pypinyin 未安装或非中文名时返回空集合（保持原有精确匹配行为）。
+        """
+        text = (name or "").strip()
+        if not text or not any('一' <= c <= '鿿' for c in text):
+            return set()
+        cache = getattr(self, "_pinyin_variant_cache", None)
+        if cache is None:
+            cache = {}
+            self._pinyin_variant_cache = cache
+        if text in cache:
+            return cache[text]
+        try:
+            import pypinyin
+        except ImportError:
+            cache[text] = set()
+            return cache[text]
+        syllables = [s.lower() for s in pypinyin.lazy_pinyin(text)]
+        n = len(syllables)
+        variants = {''.join(syllables[i:] + syllables[:i])
+                    for i in range(n)} if n else set()
+        cache[text] = variants
+        return variants
 
     def _get_bug_raw(self, bug_id: int, retry_on_401: bool = True) -> Optional[dict]:
         """获取 Bug 的原始 JSON 数据并缓存，避免一次同步内重复 GET。"""

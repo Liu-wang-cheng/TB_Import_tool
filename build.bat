@@ -25,6 +25,10 @@ if not exist "version.json" (
 python -c "import json,re,sys;v=open('VERSION',encoding='utf-8').read().strip();d=json.load(open('version.json',encoding='utf-8'));m=re.search(r'/download/v([^/]+)/',d.get('download_url',''));ok=d.get('version')==v and (m is None or m.group(1)==v);print('[OK] version.json 版本元数据一致') if ok else print('[ERROR] version.json 与 VERSION/下载地址 tag 不一致，请先更新 version.json');sys.exit(0 if ok else 1)"
 if %errorlevel% neq 0 goto :fail
 
+REM 正式发版钉钉通知预检：必须配置正式发版机器人（不回显 webhook/secret）
+python -c "import os,sys;w=os.environ.get('DINGTALK_WEBHOOK_RELEASE');print('[OK] release DingTalk webhook configured') if w else print('[ERROR] 未配置正式发版钉钉机器人：请设置 DINGTALK_WEBHOOK_RELEASE/DINGTALK_SECRET_RELEASE');sys.exit(0 if w else 1)"
+if %errorlevel% neq 0 goto :fail
+
 where python >nul 2>&1
 if %errorlevel% neq 0 (
     echo [ERROR] Python not found
@@ -159,9 +163,20 @@ echo.
 python release.py %VERSION% "dist\%EXE_NAME%.zip" "SmartDefectPlatform.zip"
 if %errorlevel% neq 0 (
     echo.
-    echo [WARN] Release failed. Files are ready in dist\
-    echo        You can manually upload to GitHub Release.
+    echo [ERROR] Release failed. Files are ready in dist\
+    echo         Retry the release before notifying; DingTalk notification skipped.
+    goto :fail
 )
+
+REM 正式发版钉钉通知（AutoTest 同款格式：版本号 + 北京时间 + 变更摘要 + 下载链接）
+echo.
+echo [NOTIFY] 发送正式发版钉钉通知...
+python tools\notify_release.py --version %VERSION% --retries 3 --retry-wait 10
+if %errorlevel% neq 0 (
+    echo [ERROR] 钉钉发版通知发送失败（已重试 3 次）
+    goto :fail
+)
+echo [OK] 钉钉发版通知已发送
 
 echo.
 pause
