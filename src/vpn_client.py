@@ -224,6 +224,78 @@ def _remove_host_route(ip: str) -> bool:
         return False
 
 
+def _is_real_openconnect(exe: str) -> bool:
+    """是否真实 openconnect.exe（排除测试里的假路径）。"""
+    base = os.path.basename(str(exe or "")).lower()
+    if base != "openconnect.exe":
+        return False
+    p = os.path.abspath(str(exe)).lower()
+    return (os.path.join("tools", "vpn") in p
+            or "openconnect" in os.path.dirname(p)
+            or "program files" in p)
+
+
+def _openconnect_running() -> bool:
+    """是否有 OpenConnect 进程在运行（查询失败时保守返回 True）。"""
+    try:
+        r = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq openconnect.exe", "/NH"],
+            capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return "openconnect.exe" in (r.stdout or "").lower()
+    except Exception:
+        return True
+
+
+def _cleanup_wintun_adapters(server: str = "") -> int:
+    """清理本工具 OpenConnect 残留的 Wintun 网卡。
+
+    断开后旧网卡若未及时销毁，下次重连会创建 'vpn.xxx.com1'（带后缀），
+    导致路由/探测异常：隧道已建立但目标不可达。这里只在没有
+    openconnect.exe 进程运行时清理，并且只匹配 Wintun 驱动 + 当前服务器
+    主机名前缀，不会误删 FortiClient / 其他 VPN 的网卡。
+    """
+    host = str(server or "").strip()
+    if "://" in host:
+        host = urlparse(host).hostname or ""
+    else:
+        host = host.split(":")[0]
+    if not host:
+        return 0
+    if _openconnect_running():
+        logger.info("检测到 OpenConnect 进程仍在运行，跳过 Wintun 网卡清理")
+        return 0
+    env = dict(os.environ)
+    env["TB_VPN_HOST"] = host
+    script = (
+        "$h=$env:TB_VPN_HOST; $n=0; "
+        "Get-NetAdapter -ErrorAction SilentlyContinue | "
+        "Where-Object { $_.InterfaceDescription -match 'Wintun' -and "
+        "$_.Name -like ($h + '*') } | "
+        "ForEach-Object { try { "
+        "Remove-NetAdapter -Name $_.Name -Confirm:$false -ErrorAction Stop; "
+        "$n++ } catch {} }; Write-Output $n"
+    )
+    try:
+        r = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=20, env=env,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        count = 0
+        for line in (r.stdout or "").splitlines():
+            line = line.strip()
+            if line.isdigit():
+                count = int(line)
+        if count:
+            logger.info("已清理残留 Wintun 网卡 %d 个（%s）", count, host)
+        return count
+    except Exception as e:
+        logger.debug("清理 Wintun 网卡失败: %s", e)
+        return 0
+
+
 def _resource_root() -> str:
     """程序资源根目录（打包后为 _internal，源码环境为项目根）"""
     import sys
@@ -395,15 +467,31 @@ class VpnClient:
         if not exe:
             return False, ("未检测到 OpenConnect，请先安装（管理员执行 "
                            "choco install openconnect -y）或手动连接 VPN")
+        if _is_real_openconnect(exe):
+            # 清理上次异常退出/快速重连残留的 Wintun 网卡，避免新网卡带 ...1 后缀
+            _cleanup_wintun_adapters(self.server)
 
         # 默认 DTLS 优先，失败自动回退 TCP；显式勾选强制 TCP 时只走 TCP
         modes = [True] if self.no_dtls else [False, True]
         last_msg = "VPN 连接失败"
+        probe_retry_used = False
         for no_dtls in modes:
             auto_fallback = no_dtls and not self.no_dtls
             retry_tcp = False
             for attempt in (1, 2):
                 ok, msg, pin = self._try_connect(exe, no_dtls=no_dtls)
+                if (not ok and not probe_retry_used
+                        and "隧道已建立，但探测目标" in (msg or "")):
+                    # 刚断开立即重连时旧 Wintun 网卡可能残留 → 路由异常。
+                    # 清理残留后给网卡一点释放时间，重试一次。
+                    probe_retry_used = True
+                    logger.warning(
+                        "VPN 隧道已建立但目标不可达，清理残留网卡后重试一次: %s",
+                        msg)
+                    if _is_real_openconnect(exe):
+                        _cleanup_wintun_adapters(self.server)
+                    time.sleep(2)
+                    ok, msg, pin = self._try_connect(exe, no_dtls=no_dtls)
                 if ok:
                     logger.info("VPN 连接成功: %s", msg)
                     if pin and pin != self.servercert:
@@ -449,6 +537,7 @@ class VpnClient:
 
     def _try_connect(self, exe: str, no_dtls: Optional[bool] = None) -> tuple:
         """启动一次 openconnect，返回 (ok, message, detected_pin)"""
+        self._exe = exe
         cmd = [
             exe,
             "--protocol=fortinet",
@@ -603,6 +692,11 @@ class VpnClient:
             if not self.probe():
                 break
             time.sleep(0.5)
+        # 清理 OpenConnect 残留的 Wintun 网卡：否则紧接着重连会生成
+        # 'vpn.xxx.com1'（带后缀），出现隧道已建立但目标不可达
+        if proc is not None and _is_real_openconnect(getattr(self, "_exe", "")):
+            if _cleanup_wintun_adapters(self.server):
+                time.sleep(0.5)
         logger.info("VPN 已断开")
         return True, "VPN 已断开" if had_vpn else "VPN 未连接"
 

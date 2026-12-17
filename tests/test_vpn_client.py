@@ -409,6 +409,85 @@ class TestDisconnect:
         assert client._proc is None
 
 
+class TestWintunCleanupAndRetry:
+    """快速重连残留 Wintun 网卡：清理 + 探测不可达重试一次"""
+
+    def test_is_real_openconnect(self):
+        import src.vpn_client as mod
+        assert mod._is_real_openconnect(
+            r"C:\x\_internal\tools\vpn\openconnect.exe")
+        assert mod._is_real_openconnect(
+            r"C:\Program Files\OpenConnect\openconnect.exe")
+        assert not mod._is_real_openconnect("oc.exe")
+
+    def test_cleanup_skips_when_openconnect_running(self, monkeypatch):
+        import src.vpn_client as mod
+        monkeypatch.setattr(mod, "_openconnect_running", lambda: True)
+        called = []
+        monkeypatch.setattr(mod.subprocess, "run",
+                            lambda *a, **k: called.append(1))
+        assert mod._cleanup_wintun_adapters("vpn.example.com:50443") == 0
+        assert called == []
+
+    def test_cleanup_removes_matching_wintun(self, monkeypatch):
+        import src.vpn_client as mod
+        monkeypatch.setattr(mod, "_openconnect_running", lambda: False)
+        seen = {}
+
+        class R:
+            stdout = "1\n"
+            returncode = 0
+
+        def fake_run(args, **kwargs):
+            seen["args"] = args
+            seen["env"] = kwargs.get("env") or {}
+            return R()
+
+        monkeypatch.setattr(mod.subprocess, "run", fake_run)
+        assert mod._cleanup_wintun_adapters("vpn.fsyxrobot.com:50443") == 1
+        script = " ".join(seen["args"])
+        assert "Wintun" in script and "Remove-NetAdapter" in script
+        assert seen["env"]["TB_VPN_HOST"] == "vpn.fsyxrobot.com"
+
+    def test_probe_unreachable_retries_once(self, monkeypatch):
+        import src.vpn_client as mod
+        monkeypatch.setattr(mod, "find_openconnect", lambda: "oc.exe")
+        monkeypatch.setattr(mod, "is_reachable", lambda *a, **k: False)
+        monkeypatch.setattr(mod.time, "sleep", lambda *_: None)
+        calls = []
+
+        def fake_try(self, exe, no_dtls=None):
+            calls.append(no_dtls)
+            if len(calls) == 1:
+                return (False,
+                        "VPN 隧道已建立，但探测目标 10.0.0.5:8080 不可达。"
+                        "请确认该 VPN 账号有内网访问权限", None)
+            return True, "VPN 已连接，目标可达", None
+
+        monkeypatch.setattr(mod.VpnClient, "_try_connect", fake_try)
+        ok, msg = _client(probe_host="10.0.0.5", probe_port=8080).connect()
+        assert ok is True
+        assert len(calls) == 2
+
+    def test_probe_unreachable_retries_only_once(self, monkeypatch):
+        import src.vpn_client as mod
+        monkeypatch.setattr(mod, "find_openconnect", lambda: "oc.exe")
+        monkeypatch.setattr(mod, "is_reachable", lambda *a, **k: False)
+        monkeypatch.setattr(mod.time, "sleep", lambda *_: None)
+        calls = []
+
+        def fake_try(self, exe, no_dtls=None):
+            calls.append(no_dtls)
+            return (False,
+                    "VPN 隧道已建立，但探测目标 10.0.0.5:8080 不可达。"
+                    "请确认该 VPN 账号有内网访问权限", None)
+
+        monkeypatch.setattr(mod.VpnClient, "_try_connect", fake_try)
+        ok, msg = _client(probe_host="10.0.0.5", probe_port=8080).connect()
+        assert ok is False
+        assert len(calls) == 2
+
+
 class TestTerminateActiveConnections:
     """更新前必须结束残留 openconnect，否则 _internal 无法替换"""
 

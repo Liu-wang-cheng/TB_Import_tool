@@ -36,6 +36,15 @@ from gui.feature_flags import AI_ANALYSIS_UI_ENABLED
 
 logger = logging.getLogger(__name__)
 
+# 定时多方案之间强制间隔 10 秒：给 VPN/Wintun 网卡释放留时间，避免快速重连失败
+SCHEDULED_PROFILE_INTERVAL_MS = 10000
+
+
+def _single_shot(delay_ms: int, callback):
+    """延迟回调（独立函数便于测试替换）。"""
+    from gui.qt_compat import QTimer
+    QTimer.singleShot(int(delay_ms), callback)
+
 
 class MainWindow(QMainWindow):
 
@@ -95,6 +104,7 @@ class MainWindow(QMainWindow):
         self._schedule_profiles: list = []
         # 多方案定时导入执行链（运行时状态：queue/pre/results/current）
         self._scheduled_chain = None
+        self._scheduled_profile_interval_ms = SCHEDULED_PROFILE_INTERVAL_MS
         # 当前方案的 VPN 配置（OpenConnect / Fortinet）
         self._vpn_config: dict = {}
         # 周期性更新检查：启动后 2 秒检查一次，之后按 check_interval_hours 周期复查
@@ -2794,6 +2804,25 @@ class MainWindow(QMainWindow):
         self._log(f"[定时方案] 已选择: "
                   f"{format_profiles_summary(self._schedule_profiles)}")
 
+    def _schedule_next_scheduled_profile(self):
+        """当前方案结束后，间隔 10s 再执行下一个方案（最后一个直接收尾）。"""
+        chain = getattr(self, "_scheduled_chain", None)
+        if not chain:
+            return
+        if not chain["queue"]:
+            self._run_next_scheduled_profile()
+            return
+        delay = int(getattr(self, "_scheduled_profile_interval_ms",
+                            SCHEDULED_PROFILE_INTERVAL_MS))
+        if delay <= 0:
+            self._run_next_scheduled_profile()
+            return
+        seconds = delay / 1000.0
+        self._log(f"[定时方案] 等待 {seconds:g} 秒后执行下一方案...")
+        self.status_label.setText(
+            f"定时方案等待中（{seconds:g}s 后执行下一方案）...")
+        _single_shot(delay, self._run_next_scheduled_profile)
+
     def _run_next_scheduled_profile(self) -> bool:
         """执行链：按顺序启动下一个方案；队列空则收尾"""
         chain = getattr(self, "_scheduled_chain", None)
@@ -2839,7 +2868,7 @@ class MainWindow(QMainWindow):
         name = chain.get("current", "")
         chain["results"].append((name, stats_text, None))
         self._log(f"[定时方案] {name} 完成: {stats_text}")
-        self._run_next_scheduled_profile()
+        self._schedule_next_scheduled_profile()
 
     def _on_scheduled_profile_error(self, msg, detail=""):
         chain = getattr(self, "_scheduled_chain", None)
@@ -2856,7 +2885,7 @@ class MainWindow(QMainWindow):
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
         self.progress_bar.setFormat("%p%")
-        self._run_next_scheduled_profile()
+        self._schedule_next_scheduled_profile()
 
     def _finish_scheduled_chain(self):
         """全部方案执行完毕：恢复触发前界面并汇总结果"""

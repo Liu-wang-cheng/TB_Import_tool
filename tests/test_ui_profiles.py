@@ -477,8 +477,11 @@ class TestScheduledProfileChain:
         mw._save_config_to_yaml = MagicMock()
         mw._set_busy = MagicMock()
         # 用真实实现驱动执行链
+        mw._scheduled_profile_interval_ms = 0
         mw._run_next_scheduled_profile = (
             lambda: MainWindow._run_next_scheduled_profile(mw))
+        mw._schedule_next_scheduled_profile = (
+            lambda: MainWindow._schedule_next_scheduled_profile(mw))
         mw._finish_scheduled_chain = (
             lambda: MainWindow._finish_scheduled_chain(mw))
         return mw
@@ -517,6 +520,28 @@ class TestScheduledProfileChain:
         mw._save_config_to_yaml.assert_called_once()
         logs = "\n".join(str(c) for c in mw._log.call_args_list)
         assert "A: 新建 1" in logs and "B: 新建 2" in logs
+
+    def test_scheduled_profiles_wait_10s_between_runs(self, monkeypatch):
+        """方案之间强制间隔 10 秒，等待期间不启动下一个方案"""
+        from gui import main_window as mw_mod
+        from gui.main_window import MainWindow
+        mw = self._mw()
+        mw._scheduled_profile_interval_ms = 10000
+        profiles = [{"name": "A"}, {"name": "B"}]
+        monkeypatch.setattr(mw_mod, "load_profiles", lambda p: profiles)
+        monkeypatch.setattr(mw_mod, "SyncWorker", MagicMock())
+        mw._schedule_profiles = ["A", "B"]
+        MainWindow._run_scheduled_sync(mw)
+        assert mw._start_worker.call_count == 1
+        scheduled = []
+        monkeypatch.setattr(mw_mod, "_single_shot",
+                            lambda delay, cb: scheduled.append((delay, cb)))
+        MainWindow._on_scheduled_profile_result(mw, "A: done")
+        # 还没执行 B，而是登记了 10 秒后的回调
+        assert mw._start_worker.call_count == 1
+        assert scheduled and scheduled[0][0] == 10000
+        scheduled[0][1]()
+        assert mw._start_worker.call_count == 2
 
     def test_profile_failure_continues_to_next(self, monkeypatch):
         from gui import main_window as mw_mod
