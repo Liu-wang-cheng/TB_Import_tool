@@ -1,6 +1,6 @@
 {
   "version": "2.8.33",
-  "sha256": "7fe2e3df6c4b63a22780cdc9a710d200411cae6cf52c0a716c0e5e0f0a214ef0",
+  "sha256": "cbd1f2644acd002f92a38e545f455ef7585260f7024f7265007df0f9ec0c6719",
   "download_url": "https://github.com/Liu-wang-cheng/TB_Import_tool/releases/download/v2.8.33/SmartDefectPlatform.zip",
   "release_date": "2026-12-17",
   "release_notes": "v2.8.33 修复/改进：\n- 修复连续同步时 VPN 快速重连导致 Wintun 网卡残留（生成带后缀网卡）、隧道已建立但缺陷地址不可达：断开/连接前自动清理残留网卡，探测不可达时自动重试一次。\n- 定时多方案同步：方案之间强制间隔 10 秒，给 VPN 网卡释放留出时间。\n- 更新检查：并发读取所有镜像取最高版本；所有镜像失败或仍为旧版时用 jsdelivr 版本列表 + 不可变版本标签的 version.json 兜底。\n- 发版流程：version.json 保留 notify_notes；正式发版钉钉通知只允许使用简洁的 notify_notes，不再发送详细 release_notes。\n测试 724 个通过（排除需真实服务器的网络集成测试）",
