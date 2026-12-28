@@ -133,7 +133,7 @@ docs/
 - **自定义字段**：严重程度(S/A/B/C)、复现概率、缺陷分类等 — 通过 `scenariofieldconfig` API 自动检测，或从配置中的中文名称解析
 - **配置解析**：`config_resolver.py` 认证后将中文名称解析为 ID。支持：`scenariofieldconfig_name` → ID、`customfields` 名称 → ID、`creator_name` → 用户 ID。`project_id` 必须直接填写 UUID（appToken 模式下无项目搜索 API）
 - **多文件配置**：`config_loader.py` 加载并合并 `configs/` 目录下的 YAML（兼容旧版单文件 `config.yaml`）
-- **严重程度映射**：禅道 1-4 → TB S/A/B/C
+- **严重程度映射**：按配置 `severity_map`：数字 `1→A、2→B、3→C、4→C`；中文 `致命→S、严重→A、一般→B、建议→C`；字母 `A/B/C→A/B/C、S→S、D→C`（两套映射独立，不强行对齐）
 - **分类管道（四层）**：① TF-IDF 相似度（本地学习）→ ② LLM 大模型分类 → ③ LLM 审核（兜底前 AI 复核）→ ④ Bug 类型映射兜底（`type_category_map`，无匹配归"应用-其他问题"；部门过滤/部门兜底已于 v2.7.0 移除）
 - **TF-IDF 相似度分类**：使用 jieba 中文分词 + scikit-learn TfidfVectorizer + 余弦相似度。首次运行扫描 TB 最新 N 条缺陷任务（`max_fetch` 可配置，默认 5000），缓存到 `data/classifier_model.pkl`。超过 7 天自动增量学习最新 500 条。无需 GPU
 - **AI 审核训练数据**：训练/增量学习后，LLM 抽检每个分类的样本，剔除不合理分类并重新训练，确保模型质量。审核批次失败时写 `data/ai_review_retry.flag`，下次同步自动重跑审核
