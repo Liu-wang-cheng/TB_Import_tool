@@ -129,6 +129,8 @@ docs/
 - **禅道 v1 奇怪之处**：Token 接口返回 HTTP 201；`files` 字段是 `{id: obj}` 字典而非列表；`assignedTo`/`status` 可能是嵌套字典
 - **TB 认证**：JWT 签名的 appAccessToken。企业应用安装后可直接使用应用级 token，无需 OAuth 用户 token
 - **去重策略（五层）**：① 标题 VLNS/CPAX 检测 → ② 精确搜索 `【禅道{id}】` 标签 → ③ `difflib.SequenceMatcher` 标题模糊匹配（阈值 0.8） → ④ 备注/历史 VLNS/CPAX 回退检查 → ⑤ 模块/组件过滤
+- **已解决补同步**（v2.8.34）：标题含 VLNS/CPAX 且非激活的 Bug 不再一律跳过——禅道 `resolved` 且对应 TB 任务仍打开（非关闭类状态）时，`_sync_resolved_bug_if_task_open` 调 `_sync_resolved_task_updates` 补传缺失附件/评论媒体，并用 `task.updated` 截断同步新评论；TB 任务已关闭或未匹配仍按原跳过逻辑
+- **VPN LLM 直连路由**（v2.8.34）：`_add_bypass_routes` 用 `_get_host_route` 校验已存在 /32 路由的 NextHop/InterfaceIndex 是否与当前网络一致，不一致（网络切换残留的失效路由）则删除并用当前网关重建；`_remove_host_route` 同时清理 ActiveStore + PersistentStore 并以路由表实际状态判成败
 - **双向标题标注**：TB 任务标题加 `【禅道{id}】` 前缀；禅道 Bug 标题加 `【VLNS-xxxxx】` 或 `【CPAX-xxxxx】` 前缀
 - **自定义字段**：严重程度(S/A/B/C)、复现概率、缺陷分类等 — 通过 `scenariofieldconfig` API 自动检测，或从配置中的中文名称解析
 - **配置解析**：`config_resolver.py` 认证后将中文名称解析为 ID。支持：`scenariofieldconfig_name` → ID、`customfields` 名称 → ID、`creator_name` → 用户 ID。`project_id` 必须直接填写 UUID（appToken 模式下无项目搜索 API）

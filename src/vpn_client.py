@@ -189,15 +189,21 @@ def _find_net_route(ip: str) -> dict:
         return {}
 
 
-def _route_exists(ip: str) -> bool:
+def _get_host_route(ip: str) -> dict:
+    """查询目标 IP 的 /32 主机路由条目（无则返回空 dict）。"""
     script = (
         f"$r = Get-NetRoute -DestinationPrefix '{ip}/32' "
-        f"-ErrorAction SilentlyContinue | Select-Object -First 1; "
-        f"if ($r) {{ 'yes' }}")
+        f"-ErrorAction SilentlyContinue | Select-Object -First 1 "
+        f"NextHop,InterfaceIndex; "
+        f"if ($r) {{ $r | ConvertTo-Json -Compress }}")
     try:
-        return "yes" in (_powershell(script, timeout=10).stdout or "")
+        return _json_first(_powershell(script, timeout=10).stdout)
     except Exception:
-        return False
+        return {}
+
+
+def _route_exists(ip: str) -> bool:
+    return bool(_get_host_route(ip))
 
 
 def _add_host_route(ip: str, next_hop: str, if_index: int) -> tuple:
@@ -217,9 +223,13 @@ def _add_host_route(ip: str, next_hop: str, if_index: int) -> tuple:
 def _remove_host_route(ip: str) -> bool:
     script = (
         f"Remove-NetRoute -DestinationPrefix '{ip}/32' -Confirm:$false "
-        f"-ErrorAction SilentlyContinue")
+        f"-ErrorAction SilentlyContinue; "
+        f"Remove-NetRoute -DestinationPrefix '{ip}/32' -Confirm:$false "
+        f"-PolicyStore PersistentStore -ErrorAction SilentlyContinue")
     try:
-        return _powershell(script, timeout=10).returncode == 0
+        _powershell(script, timeout=10)
+        # 以删除后的实际路由表为准（持久路由清理命令在无条目时退出码非 0）
+        return not _get_host_route(ip)
     except Exception:
         return False
 
@@ -425,9 +435,26 @@ class VpnClient:
         for ip, next_hop, if_index in self._bypass_routes:
             if ip in self._added_bypass_ips:
                 continue
-            if _route_exists(ip):
-                logger.info("LLM 直连路由已存在，跳过: %s", ip)
-                continue
+            existing = _get_host_route(ip)
+            if existing:
+                ex_hop = str(existing.get("NextHop") or "").strip()
+                ex_if = existing.get("InterfaceIndex")
+                same = ex_hop == next_hop
+                if same and ex_if is not None:
+                    try:
+                        same = int(ex_if) == int(if_index)
+                    except (TypeError, ValueError):
+                        same = True
+                if same:
+                    logger.info("LLM 直连路由已存在且正确，跳过: %s", ip)
+                    continue
+                # 网络切换后残留的旧主机路由（网关已失效）：不删除重建的话
+                # VPN 期间 LLM 流量会被带进隧道 → 请求超时
+                logger.warning(
+                    "LLM 直连路由已失效（残留 via %s，应为 via %s），"
+                    "删除并用当前网关重建: %s",
+                    ex_hop or "?", next_hop, ip)
+                _remove_host_route(ip)
             ok, err = _add_host_route(ip, next_hop, if_index)
             if ok:
                 self._added_bypass_ips.append(ip)

@@ -379,7 +379,7 @@ class TestLlmBypass:
     def test_add_and_remove_routes(self, monkeypatch):
         import src.vpn_client as mod
         calls = []
-        monkeypatch.setattr(mod, "_route_exists", lambda ip: False)
+        monkeypatch.setattr(mod, "_get_host_route", lambda ip: {})
         monkeypatch.setattr(
             mod, "_add_host_route",
             lambda ip, nh, idx: calls.append(("add", ip, nh, idx)) or (True, ""))
@@ -394,6 +394,46 @@ class TestLlmBypass:
             ("add", "192.168.160.145", "192.168.10.1", 12),
             ("del", "192.168.160.145"),
         ]
+
+    def test_existing_correct_route_skipped(self, monkeypatch):
+        """已存在的直连路由网关与当前网络一致 → 跳过不重复添加"""
+        import src.vpn_client as mod
+        calls = []
+        monkeypatch.setattr(mod, "_get_host_route", lambda ip: {
+            "NextHop": "192.168.252.1", "InterfaceIndex": 12})
+        monkeypatch.setattr(
+            mod, "_add_host_route",
+            lambda ip, nh, idx: calls.append(("add", ip, nh, idx)) or (True, ""))
+        monkeypatch.setattr(
+            mod, "_remove_host_route",
+            lambda ip: calls.append(("del", ip)) or True)
+        c = VpnClient({"enabled": True, "bypass_hosts": []})
+        c._bypass_routes = [("192.168.160.145", "192.168.252.1", 12)]
+        c._add_bypass_routes()
+        assert calls == []
+        assert c._added_bypass_ips == []
+
+    def test_stale_route_rebuilt(self, monkeypatch):
+        """残留主机路由网关已失效（网络切换）→ 删除并用当前网关重建"""
+        import src.vpn_client as mod
+        calls = []
+        monkeypatch.setattr(mod, "_get_host_route", lambda ip: {
+            "NextHop": "192.168.10.1", "InterfaceIndex": 12})
+        monkeypatch.setattr(
+            mod, "_add_host_route",
+            lambda ip, nh, idx: calls.append(("add", ip, nh, idx)) or (True, ""))
+        monkeypatch.setattr(
+            mod, "_remove_host_route",
+            lambda ip: calls.append(("del", ip)) or True)
+        c = VpnClient({"enabled": True, "bypass_hosts": []})
+        c._bypass_routes = [("192.168.160.145", "192.168.252.1", 12)]
+        c._add_bypass_routes()
+        assert calls == [
+            ("del", "192.168.160.145"),
+            ("add", "192.168.160.145", "192.168.252.1", 12),
+        ]
+        c._remove_bypass_routes()
+        assert calls[-1] == ("del", "192.168.160.145")
 
 
 class TestDisconnect:

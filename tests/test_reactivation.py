@@ -657,6 +657,104 @@ class TestVLNSBranchReactivation:
 
 
 # ══════════════════════════════════════════════════════════
+# 7.6 已解决 + TB 任务仍打开 → 补同步附件/评论
+# ══════════════════════════════════════════════════════════
+
+class TestResolvedOpenTaskBackfill:
+    def _prep(self, tb_status="open_001"):
+        engine = _make_engine()
+        engine._closed_status_ids = {"closed_001"}
+        open_task = _make_task(task_id="tbopen001", status=tb_status,
+                               updated="2024-06-01T10:00:00.000Z")
+        engine._find_existing_task = MagicMock(return_value=open_task)
+        engine._sync_resolved_task_updates = MagicMock(return_value=1)
+        return engine, open_task
+
+    def test_resolved_vlns_open_task_backfills(self):
+        """已解决 + VLNS 标题 + TB 任务打开 → 补同步附件/评论（仍不新建）"""
+        engine, open_task = self._prep()
+        bug = _make_bug(status="resolved", title="【VLNS-12345】测试Bug")
+        result = engine._sync_single_bug(bug, dry_run=False)
+        assert result.action == SyncAction.SKIPPED_DEDUP
+        engine._sync_resolved_task_updates.assert_called_once_with(
+            bug, open_task)
+
+    def test_resolved_vlns_closed_task_stays_skipped(self):
+        """已解决 + VLNS + TB 任务已关闭 → 不补同步"""
+        engine, _ = self._prep(tb_status="closed_001")
+        bug = _make_bug(status="resolved", title="【VLNS-12345】测试Bug")
+        result = engine._sync_single_bug(bug, dry_run=False)
+        assert result.action == SyncAction.SKIPPED_DEDUP
+        engine._sync_resolved_task_updates.assert_not_called()
+
+    def test_resolved_vlns_no_task_stays_skipped(self):
+        """已解决 + VLNS + 找不到 TB 任务 → 仍跳过，不新建"""
+        engine, _ = self._prep()
+        engine._find_existing_task = MagicMock(return_value=None)
+        bug = _make_bug(status="resolved", title="【VLNS-12345】测试Bug")
+        result = engine._sync_single_bug(bug, dry_run=False)
+        assert result.action == SyncAction.SKIPPED_DEDUP
+        engine._sync_resolved_task_updates.assert_not_called()
+
+    def test_closed_vlns_never_backfills(self):
+        """已关闭状态不走补同步（由关闭同步阶段处理）"""
+        engine, _ = self._prep()
+        bug = _make_bug(status="closed", title="【VLNS-12345】测试Bug")
+        result = engine._sync_single_bug(bug, dry_run=False)
+        assert result.action == SyncAction.SKIPPED_DEDUP
+        engine._find_existing_task.assert_not_called()
+
+    def test_sync_resolved_task_updates_uploads_missing_and_comments(self):
+        """_sync_resolved_task_updates：上传缺失附件 + 提交截止时间后的新评论"""
+        engine = _make_engine()
+        engine.cf_ids = {}
+        bug = _make_bug(bug_id=68031, status="resolved",
+                        title="【VLNS-80678】测试Bug")
+        bug.files = [
+            {"id": 1, "title": "old.zip", "size": 10},
+            {"id": 2, "title": "new.zip", "size": 10},
+        ]
+        engine.source.fetch_bug_detail = MagicMock(return_value=bug)
+        engine.source.fetch_bug_comments = MagicMock(return_value=[
+            {"actor": "张三", "date": "2026-12-30 10:00:00",
+             "comment": "<p>补充日志</p>", "attachments": []},
+        ])
+        engine.source.download_attachment = MagicMock(
+            return_value=MagicMock(data=b"x", filename="new.zip"))
+        engine.teambition.list_task_works = MagicMock(
+            return_value=[{"fileName": "old.zip"}])
+        engine.teambition.upload_attachment = MagicMock(
+            return_value=("work1", "https://x"))
+        engine.teambition.add_task_comment = MagicMock()
+        task = _make_task(task_id="tbopen001", status="open_001",
+                          updated="2026-12-30T09:00:00.000+08:00")
+        n = engine._sync_resolved_task_updates(bug, task)
+        assert n == 1
+        engine.teambition.upload_attachment.assert_called_once()
+        engine.teambition.add_task_comment.assert_called_once()
+        assert "补充日志" in engine.teambition.add_task_comment.call_args[0][1]
+
+    def test_sync_resolved_task_updates_skips_old_comments(self):
+        """_sync_resolved_task_updates：任务更新时间之前的旧评论不重复提交"""
+        engine = _make_engine()
+        engine.cf_ids = {}
+        bug = _make_bug(bug_id=68031, status="resolved",
+                        title="【VLNS-80678】测试Bug")
+        bug.files = []
+        engine.source.fetch_bug_detail = MagicMock(return_value=bug)
+        engine.source.fetch_bug_comments = MagicMock(return_value=[
+            {"actor": "张三", "date": "2026-12-29 08:00:00",
+             "comment": "<p>旧评论</p>", "attachments": []},
+        ])
+        engine.teambition.list_task_works = MagicMock(return_value=[])
+        engine.teambition.add_task_comment = MagicMock()
+        task = _make_task(task_id="tbopen001", status="open_001",
+                          updated="2026-12-30T09:00:00.000+08:00")
+        engine._sync_resolved_task_updates(bug, task)
+        engine.teambition.add_task_comment.assert_not_called()
+
+
+# ══════════════════════════════════════════════════════════
 # 8. TeambitionClient.get_taskflow_status_map 测试
 # ══════════════════════════════════════════════════════════
 

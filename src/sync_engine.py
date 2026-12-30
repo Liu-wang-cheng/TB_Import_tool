@@ -986,6 +986,12 @@ class SyncEngine:
             title_has_vlns = re.search(r'(?:VLNS|CPAX)-\d+', bug.title)
             if title_has_vlns and (self.source_type == "teambition"
                                    or bug.status != "active"):
+                # 禅道已解决但 TB 任务仍打开：补同步附件与最新评论后再跳过
+                if (self.source_type != "teambition"
+                        and bug.status == "resolved"
+                        and self._sync_resolved_bug_if_task_open(bug, dry_run)):
+                    return SyncResult(bug.id, SyncAction.SKIPPED_DEDUP,
+                                      "", "已解决，TB任务仍打开：已补同步附件/评论")
                 if self.sync_closed_status and self.source_type != "teambition":
                     logger.debug("[关闭同步-跳过] Bug#%d 标题含 VLNS/CPAX（由关闭同步处理）",
                                  bug.id)
@@ -2876,6 +2882,84 @@ class SyncEngine:
             logger.info(
                 "[补附件] Bug#%d → TB %s 新增 %d 个附件/评论媒体",
                 bug.id, task_id[:12], len(uploaded))
+        return len(uploaded)
+
+    def _sync_resolved_bug_if_task_open(self, bug: ZentaoBug,
+                                        dry_run: bool) -> bool:
+        """禅道已解决（非激活）的 VLNS/CPAX Bug：对应 TB 任务仍打开时
+        补同步附件与最新评论。返回是否命中打开的 TB 任务。"""
+        try:
+            existing = self._find_existing_task(bug)
+        except Exception as e:
+            logger.warning("查找 TB 任务失败: Bug#%d - %s", bug.id, e)
+            return False
+        if not existing:
+            return False
+        # 关闭类状态不算"打开"（关闭场景由关闭同步阶段处理）
+        closed_ids = getattr(self, "_closed_status_ids", None) or set()
+        if existing.status in closed_ids:
+            return False
+        if dry_run:
+            logger.info("[试运行] 已解决 Bug#%d → TB %s 仍打开，将补同步附件/评论",
+                        bug.id, (existing.taskId or "")[:16])
+            return True
+        logger.info("[已解决-补同步] Bug#%d → TB %s 仍打开(%s)，同步附件与评论",
+                    bug.id, (existing.taskId or "")[:16],
+                    self._get_taskflow_status_name(existing.status))
+        self._sync_resolved_task_updates(bug, existing)
+        return True
+
+    def _sync_resolved_task_updates(self, bug: ZentaoBug, existing) -> int:
+        """已解决 Bug 对应 TB 任务打开时：补传缺失附件 + 同步新评论。
+
+        返回新上传的附件/评论媒体数量。
+        """
+        task_id = getattr(existing, "taskId", "")
+        if not task_id:
+            return 0
+        try:
+            full_bug = self.source.fetch_bug_detail(
+                bug.id, include_media=False)
+        except TypeError:
+            full_bug = self.source.fetch_bug_detail(bug.id)
+
+        cutoff = getattr(existing, "updated", "") or ""
+        try:
+            processed_comments, comment_file_ids = self._parse_bug_comments(
+                full_bug, cutoff_time=cutoff)
+        except Exception as e:
+            logger.warning("解析评论失败: Bug#%d - %s", full_bug.id, e)
+            processed_comments, comment_file_ids = [], {}
+
+        uploaded: Dict[str, tuple] = {}
+        allow_attach = self.config.get("sync", {}).get(
+            "backfill_existing_attachments", True)
+        if (self.sync_attachments and allow_attach) or comment_file_ids:
+            existing_filenames = self._get_existing_task_filenames(task_id)
+            # 已存在任务若由其他成员创建，优先用创建人身份更新字段
+            old_creator = getattr(self.teambition, "permission_task_creator", "")
+            creator_id = getattr(existing, "creatorId", "")
+            if not (isinstance(creator_id, str) and len(creator_id) == 24):
+                creator_id = ""
+            self.teambition.permission_task_creator = creator_id
+            try:
+                uploaded = self._sync_attachments(
+                    full_bug, task_id,
+                    existing_filenames=existing_filenames,
+                    comment_file_ids=comment_file_ids)
+            finally:
+                self.teambition.permission_task_creator = old_creator
+        if processed_comments:
+            try:
+                self._submit_bug_comments(task_id, processed_comments,
+                                          uploaded, cutoff_time=cutoff)
+            except Exception as e:
+                logger.warning("提交评论失败: Bug#%d - %s", full_bug.id, e)
+        if uploaded or processed_comments:
+            logger.info("[已解决-补同步] Bug#%d → TB %s 完成: 新增附件 %d 个, "
+                        "新评论 %d 条",
+                        bug.id, task_id[:12], len(uploaded),
+                        len(processed_comments))
         return len(uploaded)
 
     def _sync_attachments(self, bug: ZentaoBug, task_id: str,
