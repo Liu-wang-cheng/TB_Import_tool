@@ -1,6 +1,6 @@
 {
   "version": "2.8.34",
-  "sha256": "cbd1f2644acd002f92a38e545f455ef7585260f7024f7265007df0f9ec0c6719",
+  "sha256": "671c7aa9b3505f691950db4b9eb3ed9c5c6db11c1bbc944d48419f7d8d670bc9",
   "download_url": "https://github.com/Liu-wang-cheng/TB_Import_tool/releases/download/v2.8.34/SmartDefectPlatform.zip",
   "release_date": "2026-12-30",
   "release_notes": "v2.8.34 修复/改进：\n- 新增：禅道缺陷已解决（非激活）但对应 TB 任务仍处于打开状态时，不再直接跳过，仍补同步缺失附件和最新评论（此前如 Bug#68031 的新附件不会同步）。\n- 修复：开启 VPN 后 LLM 审核持续超时（LLM API 超时 180s）。根因是网络切换后残留的失效 LLM 直连主机路由（旧网关）被误判为“已存在”而跳过重建，VPN 期间 LLM 流量被带进隧道；现校验已有路由的网关/网卡与当前网络是否一致，不一致则删除并用当前网关重建，持久路由一并清理。\n测试 732 个通过（排除需真实服务器的网络集成测试）",
